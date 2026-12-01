@@ -62,6 +62,7 @@ function WhatsappBotSettings() {
   const [qrUrl,   setQrUrl]   = useState(null);
   const [connecting, setConnecting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [keywordsInput, setKeywordsInput] = useState("");
   const [templateInput, setTemplateInput] = useState("");
   const [saving,  setSaving]  = useState(false);
@@ -95,6 +96,18 @@ function WhatsappBotSettings() {
       if (res.ok) setStatus(await res.json());
     } catch {}
     finally { setCancelling(false); }
+  };
+
+  // Last resort for a paired bot that stays offline: forgets the saved link so a
+  // new QR appears. The server refuses to do this to a connected bot.
+  const handleResetPairing = async () => {
+    if (!window.confirm("Remove the saved WhatsApp link and show a new QR code?\n\nOnly do this if the bot stays offline. Someone will need the bot's phone to scan the new code.")) return;
+    setResetting(true);
+    try {
+      const res = await authFetch(`${API}/whatsapp/reset-pairing`, { method: "POST" });
+      if (res.ok) setStatus(await res.json());
+    } catch {}
+    finally { setResetting(false); }
   };
 
   const loadConfig = async () => {
@@ -158,9 +171,16 @@ function WhatsappBotSettings() {
     finally { setSaving(false); }
   };
 
-  const conn = CONNECTION_LABELS[status?.status] || CONNECTION_LABELS.disconnected;
   const neverStarted = status && !status.started;
-  const pairingInProgress = status?.started && status?.status !== "open";
+  // A paired phone that dropped is only reconnecting: nothing for the admin to
+  // do, and no Cancel (that's for backing out of a QR nobody has scanned yet).
+  const reconnecting = !!status?.started && !!status?.paired && status.status !== "open";
+  const pairingInProgress = !!status?.started && !status?.paired && status?.status !== "open";
+  const conn = reconnecting
+    ? { text: "🟡 Reconnecting…", color: "text-amber-700" }
+    : pairingInProgress
+      ? { text: status.hasPendingQr ? "📱 Waiting for you to scan the QR code" : "⏳ Getting a QR code from WhatsApp…", color: "text-amber-700" }
+      : CONNECTION_LABELS[status?.status] || CONNECTION_LABELS.disconnected;
 
   return (
     <div className="bg-green-50 border border-green-200 rounded-xl p-5">
@@ -179,11 +199,35 @@ function WhatsappBotSettings() {
         <>
           <p className={`text-sm font-semibold ${conn.color}`}>{conn.text}</p>
           {status?.status === "open" && status?.connectedNumber && (
-            <p className="text-xs text-slate-500 mt-1">Paired number: <span className="font-mono">+{status.connectedNumber}</span></p>
+            <>
+              <p className="text-xs text-slate-500 mt-1">Paired number: <span className="font-mono">+{status.connectedNumber}</span></p>
+              <p className="text-[11px] text-slate-400 mt-0.5">Keep WhatsApp on that phone in use: WhatsApp unlinks the bot if the phone isn't used for 14 days.</p>
+            </>
+          )}
+          {reconnecting && (
+            <>
+              <p className="text-xs text-slate-600 mt-1">The bot's phone is still linked and FleetPro keeps reconnecting by itself. You don't need to do anything.</p>
+              {status.lastDisconnectCode && (
+                <p className="text-[11px] text-slate-400 mt-1">Last error code: {status.lastDisconnectCode} (quote this if you contact support)</p>
+              )}
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <button onClick={handleConnect} disabled={connecting}
+                  className="bg-green-600 hover:bg-green-700 disabled:bg-green-300 text-white px-4 py-2 rounded-lg text-sm font-semibold">
+                  {connecting ? "Trying…" : "Try again now"}
+                </button>
+                <button onClick={handleResetPairing} disabled={resetting}
+                  className="text-xs text-slate-500 underline hover:text-slate-700 disabled:text-slate-300">
+                  {resetting ? "Removing…" : "Still offline after a while? Pair again with a new QR code"}
+                </button>
+              </div>
+            </>
+          )}
+          {pairingInProgress && !status.hasPendingQr && status.lastDisconnectCode && (
+            <p className="text-[11px] text-slate-400 mt-1">WhatsApp hasn't sent a code yet (error {status.lastDisconnectCode}). Retrying automatically…</p>
           )}
           {status?.hasPendingQr && (
             <div className="mt-3 bg-white border border-green-200 rounded-lg p-4 text-center">
-              <p className="text-xs text-slate-500 mb-2">Scan with the WhatsApp account you want the bot to use:</p>
+              <p className="text-xs text-slate-500 mb-2">On the phone the bot should use: open WhatsApp → <b>Linked devices</b> → <b>Link a device</b>, then scan this code.</p>
               {qrUrl ? <img src={qrUrl} alt="WhatsApp QR code" className="mx-auto" width={220} height={220} /> : <p className="text-xs text-slate-400">Loading QR…</p>}
             </div>
           )}
