@@ -22,6 +22,7 @@ export default function MapView({ role = "admin", clientId = null, canUseFeature
   const mapInstance      = useRef(null);
   const markersRef       = useRef({});
   const pointOverlaysRef = useRef([]);
+  const pointsSignatureRef = useRef("");   // what's drawn right now — points are only rebuilt when this changes
   const hoveredPointTypeRef = useRef(null); // "loading" | "dropoff" | null — which kind of point the sidebar is hovering (see pointHighlight.js)
   const routeLinesRef    = useRef({});
   const vehicleRouteRef  = useRef({});
@@ -85,7 +86,7 @@ export default function MapView({ role = "admin", clientId = null, canUseFeature
     LO.prototype.onAdd = function () {
       const div = document.createElement("div");
       div.style.cssText = "position:absolute;transform:translate(-50%,0);z-index:999;pointer-events:none;";
-      div.innerHTML = `<div style="background:rgba(60,60,60,0.95);padding:3px 8px;border-radius:6px;font-size:11px;text-align:center;color:#fff;font-weight:600;border:1px solid #111;white-space:nowrap;">${this.content}</div>`;
+      div.innerHTML = `<div style="background:rgba(60,60,60,0.95);padding:2px 6px;line-height:1.15;border-radius:6px;font-size:11px;text-align:center;color:#fff;font-weight:600;border:1px solid #111;white-space:nowrap;">${this.content}</div>`;
       this.div = div; this.getPanes().overlayLayer.appendChild(div);
     };
     LO.prototype.draw = function () {
@@ -331,7 +332,7 @@ export default function MapView({ role = "admin", clientId = null, canUseFeature
     const g = window.google;
     return new g.maps.Polyline({
       path, strokeColor:color, strokeOpacity:0.75, strokeWeight:3,
-      zIndex:1, geodesic:false,
+      zIndex:1, geodesic:false, clickable:false, // never swallow a click meant for a truck (truckAt)
       icons:[{ icon:{path:g.maps.SymbolPath.FORWARD_CLOSED_ARROW,scale:2,strokeColor:color}, offset:"50%" }],
       map,
     });
@@ -363,6 +364,18 @@ export default function MapView({ role = "admin", clientId = null, canUseFeature
     applyRouteStyles();
   }
 
+  // Small third line on a truck's name tag: who is on it now (white), or who
+  // drove it last when it has no load (grey italics). First name + surname
+  // initial keeps the tag narrow.
+  function driverTagLine(v) {
+    const current = v.activeTask?.driverName;
+    const parts = (current || v.lastKnownDriver?.name || "").replace(/[<>&]/g, "").trim().split(/\s+/);
+    if (!parts[0]) return "";
+    const short = parts.length > 1 ? `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.` : parts[0];
+    const look = current ? "color:#fff;" : "color:#b4b4b4;font-style:italic;";
+    return `<div style="font-size:9px;font-weight:400;max-width:78px;margin:0 auto;overflow:hidden;text-overflow:ellipsis;${look}">${short}</div>`;
+  }
+
   function drawOrUpdateVehicles(data) {
     const g = window.google, map = mapInstance.current;
     if (!map) return;
@@ -384,7 +397,7 @@ export default function MapView({ role = "admin", clientId = null, canUseFeature
       seenIds.add(id);
       const pos  = new g.maps.LatLng(v.lat, v.lon);
       const icon = getSymbolIcon(v.speed, v.heading);
-      const labelHtml = `${v.descrip||"—"}<br/>${v.speed||0} km/h`;
+      const labelHtml = `${v.descrip||"—"}<br/>${v.speed||0} km/h${driverTagLine(v)}`;
 
       const onMarkerClick = () => {
         // Click same vehicle again → deselect and reset
@@ -490,13 +503,34 @@ export default function MapView({ role = "admin", clientId = null, canUseFeature
     if (v && pendingRef.current[v.vehicleId]) delete pendingRef.current[v.vehicleId];
   }
 
+  // Trucks come first: which truck was a click meant for, when it landed on a
+  // location or on the bare map? A truck's name tag (and "Available" tag) takes
+  // no clicks of its own, so without this they fell through to a location
+  // underneath. A finger's width around the truck icon counts as the truck too.
+  function truckAt(domEvent) {
+    const at = domEvent?.changedTouches?.[0] || domEvent;
+    if (at?.clientX == null) return null;
+    const on = (el) => {
+      const r = el?.getBoundingClientRect();
+      return !!r && at.clientX >= r.left && at.clientX <= r.right && at.clientY >= r.top && at.clientY <= r.bottom;
+    };
+    let hit = null, best = Infinity;
+    Object.values(markersRef.current).forEach(mk => {
+      const tag = mk.labelOverlay?.div?.getBoundingClientRect();
+      if (!tag?.width) return;
+      // the icon sits centred 30px above its name tag (see createLabelOverlay)
+      const dist = Math.hypot(at.clientX - (tag.left + tag.width / 2), at.clientY - (tag.top - 30));
+      if ((dist <= 18 || on(mk.labelOverlay.div) || on(mk.availableOverlay?.div)) && dist < best) { hit = mk; best = dist; }
+    });
+    return hit;
+  }
+
   async function drawPoints(positions) {
     const g = window.google, map = mapInstance.current;
     if (!g || !map) return;
-    pointOverlaysRef.current.forEach(o => { if(o.circle) o.circle.setMap(null); if(o.dot) o.dot.setMap(null); });
-    pointOverlaysRef.current = [];
     try {
       const points = await authFetch(`${API}/points`).then(r => r.json());
+      if (!Array.isArray(points)) return; // failed fetch — keep what's on the map
       // Clients only see points for their own active tasks
       let visiblePoints = points;
       if (!isAdmin && clientId && Array.isArray(positions)) {
@@ -508,6 +542,12 @@ export default function MapView({ role = "admin", clientId = null, canUseFeature
         });
         visiblePoints = points.filter(p => allowedTitles.has((p.title||"").toLowerCase().trim()));
       }
+      // Rebuilding on every 30s refresh made all the points blink, so only
+      // redraw when something about them actually changed.
+      const signature = JSON.stringify(visiblePoints.map(p => [p.id, p.type, p.title, p.lat, p.lon, p.radius]));
+      if (signature === pointsSignatureRef.current) return;
+      pointOverlaysRef.current.forEach(o => { if(o.circle) o.circle.setMap(null); if(o.dot) o.dot.setMap(null); });
+      pointOverlaysRef.current = [];
       visiblePoints.forEach(p => {
         const lat=Number(p.lat), lon=Number(p.lon), radius=Number(p.radius)||1000;
         if(isNaN(lat)||isNaN(lon)) return;
@@ -515,14 +555,21 @@ export default function MapView({ role = "admin", clientId = null, canUseFeature
         const isDropoff = (p.type||"").toLowerCase()==="dropoff";
         const color  = isDropoff ? "#8ee68e" : "#7fb3ff";
         const base   = POINT_STYLE.base;
-        const circle = new g.maps.Circle({ map,center,radius,fillColor:color,fillOpacity:base.fillOpacity,strokeColor:color,strokeOpacity:base.strokeOpacity,strokeWeight:base.strokeWeight });
-        const dot    = new g.maps.Marker({ map,position:center,icon:{path:g.maps.SymbolPath.CIRCLE,scale:base.dotScale,fillColor:color,fillOpacity:1,strokeColor:"#111",strokeWeight:1} });
+        // clickable:false — a click inside the circle reaches the map, so a truck there can be picked (truckAt)
+        const circle = new g.maps.Circle({ map,center,radius,clickable:false,fillColor:color,fillOpacity:base.fillOpacity,strokeColor:color,strokeOpacity:base.strokeOpacity,strokeWeight:base.strokeWeight });
+        // zIndex 1 — always underneath the truck markers (zIndex 10)
+        const dot    = new g.maps.Marker({ map,position:center,zIndex:1,icon:{path:g.maps.SymbolPath.CIRCLE,scale:base.dotScale,fillColor:color,fillOpacity:1,strokeColor:"#111",strokeWeight:1} });
         const info   = new g.maps.InfoWindow({ content:`<div style="font-size:12px;color:#222;">${p.title||"Point"}<br/>Radius: ${radius} m</div>`, maxWidth:200 });
-        dot.addListener("click", () => info.open(map,dot));
+        dot.addListener("click", (e) => {
+          const truck = truckAt(e?.domEvent);
+          if (truck) g.maps.event.trigger(truck.marker, "click");
+          else info.open(map,dot);
+        });
         pointOverlaysRef.current.push({ circle, dot, type: isDropoff ? "dropoff" : "loading" });
       });
-      // The points are redrawn on every refresh — keep a hover that is still
-      // in progress (mouse resting on the sidebar link) applied to the new ones.
+      pointsSignatureRef.current = signature;
+      // Points just got rebuilt — keep a hover that is still in progress
+      // (mouse resting on the sidebar link) applied to the new ones.
       applyPointHighlight(pointOverlaysRef.current, hoveredPointTypeRef.current);
     } catch(err) { console.error("Failed to load points:",err); }
   }
@@ -540,13 +587,23 @@ export default function MapView({ role = "admin", clientId = null, canUseFeature
 
   useEffect(() => {
     let pollTimer = null;
+    let stop = null; // set once the map is running — ends its timers and live connection
     function initWhenReady() {
       const g = window.google;
       if (!g || !g.maps) { pollTimer = setTimeout(initWhenReady, 200); return; }
       if (!mapInstance.current && mapRef.current) {
-        mapInstance.current = new g.maps.Map(mapRef.current, { center:{lat:-26.1,lng:28.1},zoom:8,streetViewControl:false,mapTypeControl:true });
+        mapInstance.current = new g.maps.Map(mapRef.current, {
+          center:{lat:-26.1,lng:28.1},zoom:8,streetViewControl:false,mapTypeControl:true,
+          // Vector map: smoother to drag and zoom than the picture-tile (raster)
+          // map, especially pinch-zoom on phones. Kept flat and north-up.
+          renderingType: g.maps.RenderingType?.VECTOR,
+          tiltInteractionEnabled: false, headingInteractionEnabled: false,
+        });
         // Click empty map → reset route highlight and close popup
-        mapInstance.current.addListener("click", () => {
+        mapInstance.current.addListener("click", (e) => {
+          // ...unless the click was on a truck's name tag or right beside it
+          const truck = truckAt(e?.domEvent);
+          if (truck) { e.stop?.(); g.maps.event.trigger(truck.marker, "click"); return; }
           discardPendingForActivePopup();
           activeVehicleRef.current = null;
           applyRouteStyles();
@@ -977,7 +1034,7 @@ export default function MapView({ role = "admin", clientId = null, canUseFeature
       };
       connectSSE();
 
-      return () => {
+      stop = () => {
         clearInterval(interval); clearInterval(keepalive);
         clearTimeout(sseRetryTimeout); if (sse) sse.close();
         delete window._fleetproOverride; delete window._fleetproGoToTask;
@@ -988,7 +1045,9 @@ export default function MapView({ role = "admin", clientId = null, canUseFeature
       };
     }
     initWhenReady();
-    return () => { if (pollTimer) clearTimeout(pollTimer); };
+    // Leaving the Map page must stop everything it started, or every visit
+    // leaves another copy refreshing in the background.
+    return () => { if (pollTimer) clearTimeout(pollTimer); stop?.(); };
   }, []);
 
   useEffect(() => {
