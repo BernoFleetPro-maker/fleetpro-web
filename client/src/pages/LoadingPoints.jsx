@@ -34,6 +34,9 @@ export default function LoadingPoints() {
   const geocoderRef   = useRef(null);
   const searchRef     = useRef(null);
   const autocompleteRef = useRef(null);
+  // The map's listeners are set up once, so they read the radius from here
+  // rather than from the first render's form.
+  const radiusRef     = useRef(1000);
 
   const fetchPoints = async () => {
     setLoading(true);
@@ -82,7 +85,7 @@ export default function LoadingPoints() {
       map.addListener("click", (e) => {
         const lat = e.latLng.lat();
         const lon = e.latLng.lng();
-        placePin(lat, lon);
+        placePin(lat, lon, undefined, true);
         geocoderRef.current.geocode({ location: { lat, lng: lon } }, (results, status) => {
           const address = status === "OK" && results[0]
             ? results[0].formatted_address
@@ -101,10 +104,48 @@ export default function LoadingPoints() {
   }, []);
 
   useEffect(() => {
-    if (circleRef.current) circleRef.current.setRadius(Number(form.radius) || 1000);
+    radiusRef.current = Number(form.radius) || 1000;
+    if (circleRef.current) circleRef.current.setRadius(radiusRef.current);
   }, [form.radius]);
 
-  function placePin(lat, lon, radius) {
+  // One pin for the page. Its drag listeners are attached here, once, however it
+  // was first shown — whether it can be dragged is switched on and off by callers.
+  function createMarker(map, pos) {
+    const marker = new window.google.maps.Marker({ map, position: pos, title: "Drag to fine-tune location" });
+    marker.addListener("drag", (e) => circleRef.current?.setCenter(e.latLng));
+    // Drag end — update coords + address
+    marker.addListener("dragend", (e) => {
+      const newLat = e.latLng.lat();
+      const newLon = e.latLng.lng();
+      circleRef.current?.setCenter(e.latLng);
+      geocoderRef.current.geocode({ location: { lat: newLat, lng: newLon } }, (results, status) => {
+        const address = status === "OK" && results[0]
+          ? results[0].formatted_address
+          : `${newLat.toFixed(5)}, ${newLon.toFixed(5)}`;
+        setPinned({ lat: newLat, lon: newLon, address });
+        setForm(f => ({ ...f, lat: newLat, lon: newLon, address }));
+      });
+    });
+    return marker;
+  }
+
+  // The radius ring is not clickable, so a click inside it still moves the pin
+  // (Google's circles swallow map clicks by default).
+  function drawCircle(map, pos, radius) {
+    if (circleRef.current) {
+      circleRef.current.setCenter(pos);
+      circleRef.current.setRadius(radius);
+    } else {
+      circleRef.current = new window.google.maps.Circle({
+        map, center: pos, radius, clickable: false,
+        strokeColor: "#3b82f6", strokeOpacity: 0.8, strokeWeight: 2,
+        fillColor: "#3b82f6", fillOpacity: 0.15,
+      });
+    }
+  }
+
+  // keepZoom: a click on the map moves the pin without zooming back out
+  function placePin(lat, lon, radius, keepZoom) {
     const map = mapInst.current;
     if (!map) return;
     const pos = new window.google.maps.LatLng(lat, lon);
@@ -113,39 +154,13 @@ export default function LoadingPoints() {
       markerRef.current.setPosition(pos);
       markerRef.current.setVisible(true);
     } else {
-      markerRef.current = new window.google.maps.Marker({
-        map, position: pos, draggable: true,
-        title: "Drag to fine-tune location",
-      });
-
-      // Drag end — update coords + address
-      markerRef.current.addListener("dragend", (e) => {
-        const newLat = e.latLng.lat();
-        const newLon = e.latLng.lng();
-        if (circleRef.current) circleRef.current.setCenter(e.latLng);
-        geocoderRef.current.geocode({ location: { lat: newLat, lng: newLon } }, (results, status) => {
-          const address = status === "OK" && results[0]
-            ? results[0].formatted_address
-            : `${newLat.toFixed(5)}, ${newLon.toFixed(5)}`;
-          setPinned({ lat: newLat, lon: newLon, address });
-          setForm(f => ({ ...f, lat: newLat, lon: newLon, address }));
-        });
-      });
+      markerRef.current = createMarker(map, pos);
     }
+    markerRef.current.setDraggable(true); // looking at a saved point switches dragging off
 
-    if (circleRef.current) {
-      circleRef.current.setCenter(pos);
-      circleRef.current.setRadius(Number(radius || form.radius) || 1000);
-    } else {
-      circleRef.current = new window.google.maps.Circle({
-        map, center: pos,
-        radius: Number(radius || form.radius) || 1000,
-        strokeColor: "#3b82f6", strokeOpacity: 0.8, strokeWeight: 2,
-        fillColor: "#3b82f6", fillOpacity: 0.15,
-      });
-    }
+    drawCircle(map, pos, Number(radius) || radiusRef.current);
     map.panTo(pos);
-    map.setZoom(14);
+    if (!keepZoom || map.getZoom() < 14) map.setZoom(14);
   }
 
   const handleSubmit = async (e) => {
@@ -196,21 +211,14 @@ export default function LoadingPoints() {
     if (markerRef.current) {
       markerRef.current.setPosition(pos);
       markerRef.current.setVisible(true);
-      markerRef.current.setDraggable(false);
     } else {
-      markerRef.current = new window.google.maps.Marker({ map, position: pos, draggable: false });
+      markerRef.current = createMarker(map, pos);
     }
+    // Only the point being edited can be dragged: looking at another one must not
+    // move it (or write its position into the form).
+    markerRef.current.setDraggable(editing === p.id);
 
-    if (circleRef.current) {
-      circleRef.current.setCenter(pos);
-      circleRef.current.setRadius(radius);
-    } else {
-      circleRef.current = new window.google.maps.Circle({
-        map, center: pos, radius,
-        strokeColor: "#3b82f6", strokeOpacity: 0.8, strokeWeight: 2,
-        fillColor: "#3b82f6", fillOpacity: 0.15,
-      });
-    }
+    drawCircle(map, pos, radius);
     map.panTo(pos);
     map.setZoom(14);
     window.scrollTo({ top: 0, behavior: "smooth" });
