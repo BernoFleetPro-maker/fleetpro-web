@@ -878,8 +878,8 @@ export default function Tasks({ role = "admin", clientId = null, permissions = n
                           <div className={`flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold ${colorClass}`}>
                             <span>{arrived ? "\u2705" : "\u23f1"}</span>
                             <span>{eta.duration}</span>
-                            {eta.distance && <><span className="opacity-60">\u00b7</span><span>{eta.distance}</span></>}
-                            {eta.dest && <><span className="opacity-60">\u00b7</span><span className="truncate">{eta.dest}</span></>}
+                            {eta.distance && <><span className="opacity-60">·</span><span>{eta.distance}</span></>}
+                            {eta.dest && <><span className="opacity-60">·</span><span className="truncate">{eta.dest}</span></>}
                           </div>
                         );
                       })()}

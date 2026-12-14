@@ -343,7 +343,7 @@ function FileStorageSettings() {
       <h3 className="font-semibold text-slate-800 mb-2">🗂️ File storage</h3>
       <p className="text-xs text-slate-500 mb-3">
         Where your company's delivery photos, driver, vehicle and trailer documents, fuel photos and Pay slips are kept.
-        They go to storage that belongs to you, not to anyone else's account.
+        {!shared && " They go to storage that belongs to you, not to anyone else's account."}
       </p>
 
       {loadError && <p className="text-sm text-red-600">{loadError}</p>}
@@ -364,9 +364,10 @@ function FileStorageSettings() {
         </div>
       )}
       {shared && (
-        <p className="text-sm text-slate-700 mb-2">
-          Using FleetPro's shared storage (set up by FleetPro for testing). Connect your own account below to keep your files separate.
-        </p>
+        <div className="mb-2">
+          <p className="text-sm font-semibold text-green-700">✅ Connected — nothing to set up</p>
+          <p className="text-xs text-slate-500 mt-1">Your files are saved in FleetPro's own storage account.</p>
+        </div>
       )}
 
       {msg.text && <p className={`text-sm mb-2 ${msg.type === "ok" ? "text-green-700" : "text-red-600"}`}>{msg.text}</p>}
@@ -375,7 +376,7 @@ function FileStorageSettings() {
         <div className="flex flex-wrap gap-2 mt-2">
           <button onClick={() => { setEditing(true); setMsg({ type: "", text: "" }); }}
             className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">
-            {notSetUp ? "Connect Cloudinary" : own ? "Change account" : "Connect your own Cloudinary"}
+            {notSetUp ? "Connect Cloudinary" : own ? "Change account" : "Use a different account"}
           </button>
           {own && (
             <button onClick={retest} disabled={testing}
